@@ -1,0 +1,280 @@
+// Hosp — bot de WhatsApp para grupos, brincalhão e divertido
+// Funciona assim: fica ouvindo o grupo e só responde quando alguém fala "hosp".
+// Exemplos:
+//   "hosp que dia é hoje?" -> responde a data, com humor
+//   "hosp cria uma imagem de um gato astronauta" -> gera e manda a imagem
+//   "hosp meme de segunda-feira" -> gera um meme
+//   "hosp me conta uma piada" -> conta uma piada
+// Para responder sobre tudo e criar imagens, precisa de uma chave da OpenAI no .env
+// (OPENAI_API_KEY). Sem a chave, ele responde data/hora e piadas prontas.
+
+require('dotenv').config();
+
+const {
+  default: makeWASocket,
+  useMultiFileAuthState,
+  DisconnectReason,
+  fetchLatestBaileysVersion,
+} = require('@whiskeysockets/baileys');
+const pino = require('pino');
+const qrcode = require('qrcode-terminal');
+const QRCode = require('qrcode');
+
+const BOT_NAME = (process.env.BOT_NAME || 'hosp').toLowerCase();
+const OPENAI_API_KEY = process.env.OPENAI_API_KEY || '';
+const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
+// Número do Hosp com DDI+DDD, só números. Ex: 5575999999999
+// Se preencher, o bot mostra um código de 8 dígitos em vez de QR Code,
+// para vincular em: WhatsApp > Aparelhos conectados > Vincular com número de telefone
+const PHONE_NUMBER = (process.env.PHONE_NUMBER || '').replace(/\D/g, '');
+
+// Servidorzinho de saúde (para o Railway/Render não acharem que o bot morreu)
+require('http').createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/plain' });
+  res.end('Hosp online');
+}).listen(process.env.PORT || 3000);
+
+async function askAI(question) {
+  if (!OPENAI_API_KEY) return null;
+  const res = await fetch('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${OPENAI_API_KEY}`,
+    },
+    body: JSON.stringify({
+      model: OPENAI_MODEL,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'Você é o Hosp, o bot mais brincalhão e divertido de um grupo de WhatsApp no Brasil. Responda em português, de forma curta, espontânea e engraçada, como um amigo do grupo zoando com carinho. Use humor leve, um emoji de vez em quando, e faça uma piadinha quando couber — mas sem ofender ninguém. Se não souber algo, admita rindo e sugira outra coisa.',
+        },
+        { role: 'user', content: question },
+      ],
+      temperature: 0.7,
+      max_tokens: 600,
+    }),
+  });
+  if (!res.ok) {
+    console.error('Erro da IA:', res.status, await res.text().catch(() => ''));
+    return null;
+  }
+  const data = await res.json();
+  return data.choices?.[0]?.message?.content?.trim() || null;
+}
+
+const PIADAS = [
+  'Por que o computador foi ao médico? Porque estava com vírus! 😂',
+  'O que o zero disse para o oito? Belo cinto! 🤣',
+  'Por que a galinha atravessou a rua? Para chegar do outro lado, ué. Clássica, né? 😅',
+  'Qual é o cúmulo da paciência? Esperar o Hosp responder... brincadeira, eu sou rápido! 😜',
+  'O que um bit disse para o outro? Nos encontramos no barramento!',
+];
+
+async function createImage(prompt, isMeme) {
+  if (!OPENAI_API_KEY) return null;
+  const fullPrompt = isMeme
+    ? `Meme engraçado, estilo meme brasileiro de internet, humor leve: ${prompt}. Imagem quadrada, com cara de meme, sem texto confuso.`
+    : prompt;
+  const res = await fetch('https://api.openai.com/v1/images/generations', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${OPENAI_API_KEY}`,
+    },
+    body: JSON.stringify({
+      model: 'dall-e-3',
+      prompt: fullPrompt,
+      n: 1,
+      size: '1024x1024',
+    }),
+  });
+  if (!res.ok) {
+    console.error('Erro ao gerar imagem:', res.status, await res.text().catch(() => ''));
+    return null;
+  }
+  const data = await res.json();
+  const url = data.data?.[0]?.url;
+  if (!url) return null;
+  const imgRes = await fetch(url);
+  if (!imgRes.ok) return null;
+  return Buffer.from(await imgRes.arrayBuffer());
+}
+
+function isImageRequest(q) {
+  const s = q.toLowerCase();
+  return (
+    s.includes('imagem') ||
+    s.includes('desenha') ||
+    s.includes('desenhe') ||
+    s.includes('cria uma foto') ||
+    s.includes('gera uma imagem') ||
+    s.includes('crie uma imagem') ||
+    s.includes('foto de') ||
+    s.startsWith('meme')
+  );
+}
+
+function localAnswer(question) {
+  const q = question.toLowerCase();
+  const now = new Date();
+  const dataBR = now.toLocaleDateString('pt-BR', {
+    weekday: 'long',
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'America/Sao_Paulo',
+  });
+  const horaBR = now.toLocaleTimeString('pt-BR', {
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'America/Sao_Paulo',
+  });
+
+  if (q.includes('que dia') || q.includes('qual a data') || q.includes('que data')) {
+    return `Hoje é ${dataBR}.`;
+  }
+  if (q.includes('que horas') || q.includes('qual a hora')) {
+    return `Agora são ${horaBR} (horário de Brasília).`;
+  }
+  if (q.includes('quem é você') || q.includes('quem e voce')) {
+    return 'Sou o Hosp, o bot mais divertido desse grupo 😎 Fala "hosp" + sua pergunta que eu respondo! Quer imagem? Fala "hosp cria uma imagem de..."';
+  }
+  if (q.includes('piada')) {
+    return PIADAS[Math.floor(Math.random() * PIADAS.length)];
+  }
+  if (q.includes('oi') || q === 'olá' || q.includes('olá')) {
+    return 'Opa! Fala aí, o que você quer saber? 😄';
+  }
+  return null;
+}
+
+async function start() {
+  const { state, saveCreds } = await useMultiFileAuthState('auth');
+  const { version } = await fetchLatestBaileysVersion();
+
+  const sock = makeWASocket({
+    version,
+    auth: state,
+    logger: pino({ level: 'silent' }),
+    printQRInTerminal: false,
+  });
+
+  sock.ev.on('creds.update', saveCreds);
+
+  // Vincular por código (melhor para servidor, sem precisar escanear QR):
+  // coloque PHONE_NUMBER no .env / nas variáveis do Railway e o código aparece no log.
+  if (PHONE_NUMBER && !state.creds.registered) {
+    setTimeout(async () => {
+      try {
+        const code = await sock.requestPairingCode(PHONE_NUMBER);
+        console.log(`\nCódigo para vincular o Hosp: ${code}`);
+        console.log('No WhatsApp do número do Hosp: Aparelhos conectados > Vincular com número de telefone\n');
+      } catch (e) {
+        console.error('Não consegui gerar o código de vinculação:', e.message);
+      }
+    }, 3000);
+  }
+
+  sock.ev.on('connection.update', (update) => {
+    const { connection, lastDisconnect, qr } = update;
+    if (qr) {
+      console.log('\nEscaneie o QR Code com o WhatsApp do número do Hosp:');
+      console.log('WhatsApp > Aparelhos conectados > Conectar um aparelho\n');
+      qrcode.generate(qr, { small: true });
+      QRCode.toFile('qr.png', qr, { width: 400 }).then(() => {
+        console.log('QR salvo em qr.png');
+      }).catch((e) => console.error('Erro ao salvar QR:', e));
+    }
+    if (connection === 'open') {
+      console.log('✅ Hosp conectado! Ele já está ouvindo os grupos.');
+      console.log(`Ele responde quando alguém escrever "${BOT_NAME}".`);
+    }
+    if (connection === 'close') {
+      const shouldReconnect =
+        lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
+      console.log('Conexão fechada. Reconectar?', shouldReconnect);
+      if (shouldReconnect) start();
+      else console.log('Sessão encerrada. Apague a pasta "auth" e rode de novo para escanear outro QR.');
+    }
+  });
+
+  sock.ev.on('messages.upsert', async ({ messages }) => {
+    for (const msg of messages) {
+      try {
+        if (!msg.message || msg.key.fromMe) continue;
+
+        const text =
+          msg.message.conversation ||
+          msg.message.extendedTextMessage?.text ||
+          msg.message.imageMessage?.caption ||
+          '';
+        if (!text) continue;
+
+        // Só responde quando chamam o nome dele
+        if (!text.toLowerCase().includes(BOT_NAME)) continue;
+
+        // Tira o nome "hosp" da pergunta, para não mandar "hosp" para a IA
+        const question = text
+          .replace(new RegExp(BOT_NAME, 'ig'), '')
+          .replace(/[?¿!]+/g, '')
+          .trim();
+
+        if (!question) {
+          await sock.sendMessage(msg.key.remoteJid, {
+            text: 'Opa, tô aqui! Pergunta aí, pode ser sobre qualquer coisa.',
+          }, { quoted: msg });
+          continue;
+        }
+
+        console.log(`[${new Date().toLocaleTimeString('pt-BR')}] Pergunta: ${question}`);
+
+        // Imagem ou meme: "hosp cria uma imagem de..." / "hosp meme de..."
+        if (isImageRequest(question)) {
+          if (!OPENAI_API_KEY) {
+            await sock.sendMessage(msg.key.remoteJid, {
+              text: 'Para criar imagem/meme preciso da chave da IA no .env (OPENAI_API_KEY) 😅 Sem ela, só consigo responder texto, data e piada!',
+            }, { quoted: msg });
+            continue;
+          }
+          const isMeme = question.toLowerCase().includes('meme');
+          const prompt = question
+            .replace(/^(cria|gere|crie|desenha|desenhe|faz|faça)\s+(uma\s+)?(imagem|foto|meme)\s+(de|do|da|com|sobre)?\s*/i, '')
+            .trim() || question;
+          await sock.sendMessage(msg.key.remoteJid, {
+            text: isMeme ? 'Gerando seu meme... 😂' : 'Desenhando... 🎨',
+          }, { quoted: msg });
+          const img = await createImage(prompt, isMeme);
+          if (img) {
+            await sock.sendMessage(msg.key.remoteJid, {
+              image: img,
+              caption: isMeme ? `Meme: ${prompt} 😂` : `Prontinho: ${prompt} 🎨`,
+            }, { quoted: msg });
+          } else {
+            await sock.sendMessage(msg.key.remoteJid, {
+              text: 'Eita, não consegui gerar a imagem agora. Tenta de novo com outra descrição?',
+            }, { quoted: msg });
+          }
+          continue;
+        }
+
+        let answer = localAnswer(question);
+        if (!answer) {
+          answer = await askAI(question);
+        }
+        if (!answer) {
+          answer = OPENAI_API_KEY
+            ? 'Hmm, não consegui responder agora. Tenta de novo em um minutinho?'
+            : 'Para eu responder sobre tudo, precisa colocar a chave da IA no arquivo .env (OPENAI_API_KEY). Por enquanto só consigo responder data e hora. Ex: "hosp que dia é hoje?"';
+        }
+
+        await sock.sendMessage(msg.key.remoteJid, { text: answer }, { quoted: msg });
+      } catch (err) {
+        console.error('Erro ao responder:', err);
+      }
+    }
+  });
+}
+
+start();
