@@ -19,6 +19,7 @@ const {
 const pino = require('pino');
 const qrcode = require('qrcode-terminal');
 const QRCode = require('qrcode');
+const cron = require('node-cron');
 
 const BOT_NAME = (process.env.BOT_NAME || 'hosp').toLowerCase();
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY || '';
@@ -27,6 +28,48 @@ const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
 // Se preencher, o bot mostra um código de 8 dígitos em vez de QR Code,
 // para vincular em: WhatsApp > Aparelhos conectados > Vincular com número de telefone
 const PHONE_NUMBER = (process.env.PHONE_NUMBER || '').replace(/\D/g, '');
+
+// --- Lembrete / cobrança mensal ---
+// Configure no Railway (Variables) ou no .env:
+//   REMINDER_JID = para quem mandar. Grupo: 120363...@g.us | Pessoa: 5575999999999@s.whatsapp.net
+//   REMINDER_DAY = dia do mês (padrão: 2)
+//   REMINDER_HOUR / REMINDER_MINUTE = hora (padrão: 9h00, horário de Brasília)
+//   PIX_KEY = sua chave Pix
+//   PRODUCT_NAME / PRODUCT_VALUE = nome e valor do produto
+//   REMINDER_TEXT = mensagem pronta (opcional). Pode usar {pix}, {valor} e {produto}.
+const REMINDER_JID = process.env.REMINDER_JID || '';
+const REMINDER_DAY = process.env.REMINDER_DAY || '2';
+const REMINDER_HOUR = process.env.REMINDER_HOUR || '9';
+const REMINDER_MINUTE = process.env.REMINDER_MINUTE || '0';
+const PIX_KEY = process.env.PIX_KEY || '';
+const PRODUCT_NAME = process.env.PRODUCT_NAME || 'produto';
+const PRODUCT_VALUE = process.env.PRODUCT_VALUE || '';
+const REMINDER_TEXT = process.env.REMINDER_TEXT || '';
+
+function reminderMessage() {
+  if (REMINDER_TEXT) {
+    return REMINDER_TEXT
+      .replaceAll('{pix}', PIX_KEY)
+      .replaceAll('{valor}', PRODUCT_VALUE)
+      .replaceAll('{produto}', PRODUCT_NAME);
+  }
+  return `Olá! Passando para lembrar do pagamento do ${PRODUCT_NAME} 😊\n\nValor: ${PRODUCT_VALUE}\nChave Pix: ${PIX_KEY}\n\nQualquer dúvida, me chama aqui!`;
+}
+
+function scheduleReminder(sock) {
+  if (!REMINDER_JID) return;
+  // Todo mês, no dia configurado, na hora configurada (America/Sao_Paulo)
+  const expr = `${REMINDER_MINUTE} ${REMINDER_HOUR} ${REMINDER_DAY} * *`;
+  cron.schedule(expr, async () => {
+    try {
+      await sock.sendMessage(REMINDER_JID, { text: reminderMessage() });
+      console.log('Lembrete de cobrança enviado para', REMINDER_JID);
+    } catch (e) {
+      console.error('Erro ao enviar lembrete:', e);
+    }
+  }, { timezone: 'America/Sao_Paulo' });
+  console.log(`Lembrete agendado: todo dia ${REMINDER_DAY}, às ${REMINDER_HOUR}:${String(REMINDER_MINUTE).padStart(2, '0')}`);
+}
 
 // Servidorzinho de saúde (para o Railway/Render não acharem que o bot morreu)
 require('http').createServer((req, res) => {
@@ -162,6 +205,7 @@ async function start() {
   });
 
   sock.ev.on('creds.update', saveCreds);
+  scheduleReminder(sock);
 
   // Vincular por código (melhor para servidor, sem precisar escanear QR):
   // coloque PHONE_NUMBER no .env / nas variáveis do Railway e o código aparece no log.
@@ -212,8 +256,11 @@ async function start() {
           '';
         if (!text) continue;
 
-        // Só responde quando chamam o nome dele
-        if (!text.toLowerCase().includes(BOT_NAME)) continue;
+        // No grupo, só responde quando chamam o nome dele.
+        // No privado, responde tudo, sem precisar falar "hosp".
+        const isGroup = msg.key.remoteJid.endsWith('@g.us');
+        const mentioned = text.toLowerCase().includes(BOT_NAME);
+        if (isGroup && !mentioned) continue;
 
         // Tira o nome "hosp" da pergunta, para não mandar "hosp" para a IA
         const question = text
@@ -229,6 +276,21 @@ async function start() {
         }
 
         console.log(`[${new Date().toLocaleTimeString('pt-BR')}] Pergunta: ${question}`);
+
+        // Teste do lembrete: "hosp teste lembrete" manda a cobrança agora, para conferir
+        if (question.toLowerCase().includes('teste lembrete') || question.toLowerCase() === 'lembrete') {
+          if (!REMINDER_JID) {
+            await sock.sendMessage(msg.key.remoteJid, {
+              text: 'O lembrete ainda não está configurado. Coloca o REMINDER_JID nas variáveis do Railway (grupo ou número da pessoa).',
+            }, { quoted: msg });
+          } else {
+            await sock.sendMessage(REMINDER_JID, { text: reminderMessage() }, { quoted: msg });
+            await sock.sendMessage(msg.key.remoteJid, {
+              text: `Prontinho, mandei um teste do lembrete agora 😊 Ele vai repetir todo dia ${REMINDER_DAY}, às ${REMINDER_HOUR}:${String(REMINDER_MINUTE).padStart(2, '0')}.`,
+            }, { quoted: msg });
+          }
+          continue;
+        }
 
         // Imagem ou meme: "hosp cria uma imagem de..." / "hosp meme de..."
         if (isImageRequest(question)) {
