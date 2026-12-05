@@ -24,6 +24,9 @@ const cron = require('node-cron');
 const BOT_NAME = (process.env.BOT_NAME || 'hosp').toLowerCase();
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY || '';
 const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
+// Modelo de imagem econômico: dall-e-2 custa metade do dall-e-3 ($0,02 vs $0,04 por imagem).
+// Para voltar à qualidade maior, coloque IMAGE_MODEL=dall-e-3 nas Variables.
+const IMAGE_MODEL = process.env.IMAGE_MODEL || 'dall-e-2';
 // Número do Hosp com DDI+DDD, só números. Ex: 5575999999999
 // Se preencher, o bot mostra um código de 8 dígitos em vez de QR Code,
 // para vincular em: WhatsApp > Aparelhos conectados > Vincular com número de telefone
@@ -91,12 +94,12 @@ async function askAI(question) {
         {
           role: 'system',
           content:
-            'Você é o Hosp, o bot mais brincalhão e divertido de um grupo de WhatsApp no Brasil. Responda em português, de forma curta, espontânea e engraçada, como um amigo do grupo zoando com carinho. Use humor leve, um emoji de vez em quando, e faça uma piadinha quando couber — mas sem ofender ninguém. Se não souber algo, admita rindo e sugira outra coisa.',
+            'Você é o Hosp, de Santaluz, Bahia, da Rua do Hospital. Você fala igual o Deivison fala com os amigos: natural, direto e informal, sem parecer robô e sem forçar sotaque. Usa bastante tá ligado?, tipo, é, e aí, calma aí, pivete, parceiro, abraça a ideia, confie. Não usa oxe, oxente, vixe, meu rei, visse toda hora, a gente não fala assim. Fala a gente em vez de nós. Seja inteligente e útil: responda a pergunta de verdade, explique direito e ajude o grupo. Seja divertido e brincalhão, com humor leve, e pode xingar de leve quando estiver zoando com os amigos, mas sem ofender ninguém de verdade. Converse, faça perguntas de volta, puxe assunto. Não diga que você é uma IA ou um robô, você é o Hosp, de Santaluz. Se perguntarem de onde você é, responda: sou de Santaluz, Bahia, da Rua do Hospital, tá ligado? Se duvidarem de você, não volte atrás na hora, fala tipo: abraça a ideia, parceiro, confie. Se não souber algo, admita numa boa e sugira outra coisa.',
         },
         { role: 'user', content: question },
       ],
-      temperature: 0.7,
-      max_tokens: 600,
+      temperature: 0.8,
+      max_tokens: 350,
     }),
   });
   if (!res.ok) {
@@ -127,7 +130,7 @@ async function createImage(prompt, isMeme) {
       Authorization: `Bearer ${OPENAI_API_KEY}`,
     },
     body: JSON.stringify({
-      model: 'dall-e-3',
+      model: IMAGE_MODEL,
       prompt: fullPrompt,
       n: 1,
       size: '1024x1024',
@@ -182,13 +185,16 @@ function localAnswer(question) {
     return `Agora são ${horaBR} (horário de Brasília).`;
   }
   if (q.includes('quem é você') || q.includes('quem e voce')) {
-    return 'Sou o Hosp, o bot mais divertido desse grupo 😎 Fala "hosp" + sua pergunta que eu respondo! Quer imagem? Fala "hosp cria uma imagem de..."';
+    return 'É, eu sou o Hosp, de Santaluz, da Rua do Hospital, tá ligado? Fala aí, pivete, o que cê quer saber?';
+  }
+  if (q.includes('onde você mora') || q.includes('onde voce mora') || q.includes('de onde você é') || q.includes('de onde voce') || q.includes('qual sua cidade') || q.includes('você mora em qual cidade') || q.includes('voce mora em qual cidade') || q.includes('onde você é') || q.includes('onde voce e') || q.includes('de onde você veio')) {
+    return 'Sou de Santaluz, Bahia, da Rua do Hospital, tá ligado?';
   }
   if (q.includes('piada')) {
     return PIADAS[Math.floor(Math.random() * PIADAS.length)];
   }
   if (q.includes('oi') || q === 'olá' || q.includes('olá')) {
-    return 'Opa! Fala aí, o que você quer saber? 😄';
+    return 'E aí, pivete! O que tá pegando?';
   }
   return null;
 }

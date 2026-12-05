@@ -122,3 +122,18 @@ Para testar sem esperar o dia 02, mande no grupo: `hosp teste lembrete`
 ## Conversa no privado
 
 No grupo, ele só responde quando chamam "hosp". No privado, ele responde tudo, sem precisar falar "hosp".
+
+---
+
+## Modo econômico (para gastar pouco)
+
+O Hosp já vem no modo econômico e com tom humano, inteligente e divertido:
+
+- Fala igual o Deivison fala com os amigos: natural, direto, com tá ligado?, tipo, é, e aí, pivete, parceiro, abraça a ideia, confie. Sem forçar oxe, oxente, vixe, meu rei toda hora.
+- Responde de verdade, explica direito, conversa e puxa assunto, com humor leve e xingamento leve só na zoeira com os amigos.
+- Respostas de texto com limite de 350 tokens por resposta, para conversar melhor sem gastar muito.
+- Modelo `gpt-4o-mini`, o mais barato da OpenAI para texto.
+- Imagem com `dall-e-2` por padrão: $0,02 por imagem, metade do preço do `dall-e-3` ($0,04).
+- Data, hora e piada pronta não gastam nada, porque ele responde sozinho sem chamar a IA.
+
+Para voltar a imagem com mais qualidade, coloque nas Variables do Railway: `IMAGE_MODEL=dall-e-3`
