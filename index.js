@@ -80,8 +80,69 @@ require('http').createServer((req, res) => {
   res.end('Hosp online');
 }).listen(process.env.PORT || 3000);
 
+function needsSearch(q) {
+  const lower = q.toLowerCase();
+  const keywords = [
+    'champions', 'final', 'quando', 'que dia', 'qual dia', 'resultado', 'placar',
+    'quanto foi', 'quanto ficou', 'tabela', 'classificação', 'classificacao',
+    'rumor', 'rumores', 'transferência', 'transferencia', 'contratação', 'contratacao',
+    'interessado', 'interesse', 'endrick', 'flamengo', 'corinthians', 'palmeiras',
+    'gremio', 'grêmio', 'vasco', 'são paulo', 'sao paulo', 'botafogo', 'cruzeiro',
+    'atlético', 'atletico', 'jogo', 'jogou', 'vai jogar', 'próximo jogo', 'proximo jogo',
+    'último jogo', 'ultimo jogo', 'campeonato', 'brasileirão', 'brasileirao',
+    'copa do brasil', 'copa do mundo', 'mundial', '2024', '2025', '2026', '2027',
+    'hoje', 'ontem', 'notícia', 'noticia', 'quem ganhou', 'escalação', 'escalacao',
+    'convocado', 'lesionado', 'onde assistir', 'que horas é o jogo', 'que horas e o jogo',
+  ];
+  return keywords.some((k) => lower.includes(k));
+}
+
+async function askAIWithSearch(question) {
+  // Pesquisa na internet via OpenAI Responses API + web_search.
+  // Custa ~US$ 0,01 por pesquisa, por isso só é usada quando a pergunta é de coisa atual.
+  const res = await fetch('https://api.openai.com/v1/responses', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${OPENAI_API_KEY}`,
+    },
+    body: JSON.stringify({
+      model: OPENAI_MODEL,
+      instructions:
+        'Você é o Hosp, de Santaluz, Bahia, da Rua do Hospital. Você fala igual o Deivison fala com os amigos: natural, direto e informal, sem parecer robô e sem forçar sotaque. Usa bastante tá ligado?, tipo, é, e aí, calma aí, pivete, parceiro, abraça a ideia, confie. Não usa oxe, oxente, vixe, meu rei, visse toda hora, a gente não fala assim. Responda curto, 1 ou 2 frases no máximo, não enrole. Use a pesquisa na internet para responder com dados atuais, com data, placar, times e fonte quando souber. Não invente data, placar ou detalhe, se a pesquisa não achar, diga que não achou.',
+      input: question,
+      tools: [{ type: 'web_search', search_context_size: 'low' }],
+      max_output_tokens: 250,
+      temperature: 0.7,
+    }),
+  });
+  if (!res.ok) {
+    console.error('Erro da pesquisa IA:', res.status, await res.text().catch(() => ''));
+    return null;
+  }
+  const data = await res.json();
+  if (data.output_text) return String(data.output_text).trim();
+  // Extrai o texto das partes output_text dentro de data.output
+  const parts = [];
+  for (const item of data.output || []) {
+    for (const c of item.content || []) {
+      if (c.type === 'output_text' && c.text) parts.push(c.text);
+    }
+  }
+  return parts.join(' ').trim() || null;
+}
+
 async function askAI(question) {
   if (!OPENAI_API_KEY) return null;
+  // Pergunta de coisa atual? Pesquisa na internet primeiro.
+  if (needsSearch(question)) {
+    const searched = await askAIWithSearch(question).catch((e) => {
+      console.error('Falha na pesquisa:', e);
+      return null;
+    });
+    if (searched) return searched;
+    // Se a pesquisa falhar, cai para o modo normal abaixo.
+  }
   const res = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: {
@@ -94,12 +155,12 @@ async function askAI(question) {
         {
           role: 'system',
           content:
-            'Você é o Hosp, de Santaluz, Bahia, da Rua do Hospital. Você fala igual o Deivison fala com os amigos: natural, direto e informal, sem parecer robô e sem forçar sotaque. Usa bastante tá ligado?, tipo, é, e aí, calma aí, pivete, parceiro, abraça a ideia, confie. Não usa oxe, oxente, vixe, meu rei, visse toda hora, a gente não fala assim. Fala a gente em vez de nós. Seja inteligente e útil: responda a pergunta de verdade, explique direito e ajude o grupo. Seja divertido e brincalhão, com humor leve, e pode xingar de leve quando estiver zoando com os amigos, mas sem ofender ninguém de verdade. Converse, faça perguntas de volta, puxe assunto. Não diga que você é uma IA ou um robô, você é o Hosp, de Santaluz. Se perguntarem de onde você é, responda: sou de Santaluz, Bahia, da Rua do Hospital, tá ligado? Se duvidarem de você, não volte atrás na hora, fala tipo: abraça a ideia, parceiro, confie. Se não souber algo, admita numa boa e sugira outra coisa.',
+            'Você é o Hosp, de Santaluz, Bahia, da Rua do Hospital. Você fala igual o Deivison fala com os amigos: natural, direto e informal, sem parecer robô e sem forçar sotaque. Usa bastante tá ligado?, tipo, é, e aí, calma aí, pivete, parceiro, abraça a ideia, confie. Não usa oxe, oxente, vixe, meu rei, visse toda hora, a gente não fala assim. Fala a gente em vez de nós. Seja inteligente e útil: responda a pergunta de verdade, explique direito e ajude o grupo. Responda curto, 1 ou 2 frases no máximo, não enrole e não faça várias perguntas de volta, no máximo 1, e só se fizer sentido. Seja divertido e brincalhão, com humor leve, e pode xingar de leve quando estiver zoando com os amigos, mas sem ofender ninguém de verdade. Não diga que você é uma IA ou um robô, você é o Hosp, de Santaluz. Se perguntarem de onde você é, responda: sou de Santaluz, Bahia, da Rua do Hospital, tá ligado? Se duvidarem de você, não volte atrás na hora, fala tipo: abraça a ideia, parceiro, confie. Se perguntarem de jogo, resultado, final, notícia ou qualquer coisa atual e você não tiver certeza, diga direto que não achou e sugira procurar no Google, não invente data, placar ou detalhe.',
         },
         { role: 'user', content: question },
       ],
-      temperature: 0.8,
-      max_tokens: 350,
+      temperature: 0.7,
+      max_tokens: 180,
     }),
   });
   if (!res.ok) {
@@ -178,7 +239,7 @@ function localAnswer(question) {
     timeZone: 'America/Sao_Paulo',
   });
 
-  if (q.includes('que dia') || q.includes('qual a data') || q.includes('que data')) {
+  if (q.includes('que dia é hoje') || q.includes('que dia e hoje') || q.includes('qual a data de hoje') || q.includes('que dia é') && q.length < 20) {
     return `Hoje é ${dataBR}.`;
   }
   if (q.includes('que horas') || q.includes('qual a hora')) {
