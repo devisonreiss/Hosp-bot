@@ -80,6 +80,20 @@ require('http').createServer((req, res) => {
   res.end('Hosp online');
 }).listen(process.env.PORT || 3000);
 
+// Memória da conversa por chat (últimas trocas), para o Hosp lembrar do contexto
+const chatMemory = new Map();
+function remember(jid, role, content) {
+  if (!jid || !content) return;
+  const arr = chatMemory.get(jid) || [];
+  arr.push({ role, content: String(content).slice(0, 1000) });
+  chatMemory.set(jid, arr.slice(-12));
+}
+function historyFor(jid) { return chatMemory.get(jid) || []; }
+function wantsLongAnswer(q) {
+  const l=q.toLowerCase();
+  return ['explica','explique','como fazer','como faço','passo a passo','lista','listar','quais são','quais sao','me ensina','ensina','detalha','resumo','resuma','diferença','diferenca','por que','porque','como funciona'].some(k=>l.includes(k));
+}
+
 function needsSearch(q) {
   const lower = q.toLowerCase();
   const keywords = [
@@ -93,11 +107,14 @@ function needsSearch(q) {
     'copa do brasil', 'copa do mundo', 'mundial', '2024', '2025', '2026', '2027',
     'hoje', 'ontem', 'notícia', 'noticia', 'quem ganhou', 'escalação', 'escalacao',
     'convocado', 'lesionado', 'onde assistir', 'que horas é o jogo', 'que horas e o jogo',
+    'preço', 'preco', 'quanto custa', 'clima', 'previsão do tempo', 'previsao do tempo',
+    'dólar', 'dolar', 'bitcoin', 'cotação', 'cotacao', 'eleição', 'eleicao', 'presidente',
+    'lançamento', 'lancamento', 'estreia', 'bilheteria', 'audiência', 'audiencia', 'trending',
   ];
   return keywords.some((k) => lower.includes(k));
 }
 
-async function askAIWithSearch(question) {
+async function askAIWithSearch(question, jid) {
   // Pesquisa na internet via OpenAI Responses API + web_search.
   // Custa ~US$ 0,01 por pesquisa, por isso só é usada quando a pergunta é de coisa atual.
   const res = await fetch('https://api.openai.com/v1/responses', {
@@ -109,10 +126,10 @@ async function askAIWithSearch(question) {
     body: JSON.stringify({
       model: OPENAI_MODEL,
       instructions:
-        'Você é o Hosp, de Santaluz, Bahia, da Rua do Hospital. Você fala igual o Deivison fala com os amigos: natural, direto e informal, sem parecer robô e sem forçar sotaque. Usa bastante tá ligado?, tipo, é, e aí, calma aí, pivete, parceiro, abraça a ideia, confie. Não usa oxe, oxente, vixe, meu rei, visse toda hora, a gente não fala assim. Responda curto, 1 ou 2 frases no máximo, não enrole. Use a pesquisa na internet para responder com dados atuais, com data, placar, times e fonte quando souber. Não invente data, placar ou detalhe, se a pesquisa não achar, diga que não achou.',
-      input: question,
+        'Você é o Hosp, de Santaluz, Bahia, da Rua do Hospital. Você fala igual o Deivison fala com os amigos: natural, direto e informal, sem parecer robô e sem forçar sotaque. Usa bastante tá ligado?, tipo, é, e aí, calma aí, pivete, parceiro, abraça a ideia, confie. Não usa oxe, oxente, vixe, meu rei, visse toda hora, a gente não fala assim. Responda curto por padrão, 1 ou 2 frases, mas se pedirem explicação, lista ou passo a passo, responda completo e organizado. Use o histórico da conversa para lembrar do contexto. Use a pesquisa na internet para responder com dados atuais, com data, placar, times e fonte quando souber. Não invente data, placar ou detalhe, se a pesquisa não achar, diga que não achou.',
+      input: [...historyFor(jid).map(m=>({role:m.role,content:m.content})), { role: 'user', content: question }],
       tools: [{ type: 'web_search', search_context_size: 'low' }],
-      max_output_tokens: 250,
+      max_output_tokens: wantsLongAnswer(question) ? 600 : 300,
       temperature: 0.7,
     }),
   });
@@ -132,11 +149,11 @@ async function askAIWithSearch(question) {
   return parts.join(' ').trim() || null;
 }
 
-async function askAI(question) {
+async function askAI(question, jid) {
   if (!OPENAI_API_KEY) return null;
   // Pergunta de coisa atual? Pesquisa na internet primeiro.
   if (needsSearch(question)) {
-    const searched = await askAIWithSearch(question).catch((e) => {
+    const searched = await askAIWithSearch(question, jid).catch((e) => {
       console.error('Falha na pesquisa:', e);
       return null;
     });
@@ -155,12 +172,13 @@ async function askAI(question) {
         {
           role: 'system',
           content:
-            'Você é o Hosp, de Santaluz, Bahia, da Rua do Hospital. Você fala igual o Deivison fala com os amigos: natural, direto e informal, sem parecer robô e sem forçar sotaque. Usa bastante tá ligado?, tipo, é, e aí, calma aí, pivete, parceiro, abraça a ideia, confie. Não usa oxe, oxente, vixe, meu rei, visse toda hora, a gente não fala assim. Fala a gente em vez de nós. Seja inteligente e útil: responda a pergunta de verdade, explique direito e ajude o grupo. Responda curto, 1 ou 2 frases no máximo, não enrole e não faça várias perguntas de volta, no máximo 1, e só se fizer sentido. Seja divertido e brincalhão, com humor leve, e pode xingar de leve quando estiver zoando com os amigos, mas sem ofender ninguém de verdade. Não diga que você é uma IA ou um robô, você é o Hosp, de Santaluz. Se perguntarem de onde você é, responda: sou de Santaluz, Bahia, da Rua do Hospital, tá ligado? Se duvidarem de você, não volte atrás na hora, fala tipo: abraça a ideia, parceiro, confie. Se perguntarem de jogo, resultado, final, notícia ou qualquer coisa atual e você não tiver certeza, diga direto que não achou e sugira procurar no Google, não invente data, placar ou detalhe.',
+            'Você é o Hosp, de Santaluz, Bahia, da Rua do Hospital. Você fala igual o Deivison fala com os amigos: natural, direto e informal, sem parecer robô e sem forçar sotaque. Usa bastante tá ligado?, tipo, é, e aí, calma aí, pivete, parceiro, abraça a ideia, confie. Não usa oxe, oxente, vixe, meu rei, visse toda hora, a gente não fala assim. Fala a gente em vez de nós. Seja inteligente e útil: responda a pergunta de verdade, explique direito e ajude o grupo. Responda curto por padrão, 1 ou 2 frases, mas se pedirem explicação, lista, resumo ou passo a passo, responda completo e organizado, sem enrolar. Use o histórico da conversa para lembrar do que já falaram. Não faça várias perguntas de volta, no máximo 1, e só se fizer sentido. Seja divertido e brincalhão, com humor leve, e pode xingar de leve quando estiver zoando com os amigos, mas sem ofender ninguém de verdade. Não diga que você é uma IA ou um robô, você é o Hosp, de Santaluz. Se perguntarem de onde você é, responda: sou de Santaluz, Bahia, da Rua do Hospital, tá ligado? Se duvidarem de você, não volte atrás na hora, fala tipo: abraça a ideia, parceiro, confie. Se perguntarem de jogo, resultado, final, notícia ou qualquer coisa atual e você não tiver certeza, diga direto que não achou e sugira procurar no Google, não invente data, placar ou detalhe.',
         },
+        ...historyFor(jid),
         { role: 'user', content: question },
       ],
       temperature: 0.7,
-      max_tokens: 180,
+      max_tokens: wantsLongAnswer(question) ? 600 : 250,
     }),
   });
   if (!res.ok) {
@@ -390,7 +408,8 @@ async function start() {
 
         let answer = localAnswer(question);
         if (!answer) {
-          answer = await askAI(question);
+          await sock.sendPresenceUpdate('composing', msg.key.remoteJid).catch(()=>{});
+          answer = await askAI(question, msg.key.remoteJid);
         }
         if (!answer) {
           answer = OPENAI_API_KEY
@@ -398,6 +417,8 @@ async function start() {
             : 'Para eu responder sobre tudo, precisa colocar a chave da IA no arquivo .env (OPENAI_API_KEY). Por enquanto só consigo responder data e hora. Ex: "hosp que dia é hoje?"';
         }
 
+        remember(msg.key.remoteJid, 'user', question);
+        remember(msg.key.remoteJid, 'assistant', answer);
         await sock.sendMessage(msg.key.remoteJid, { text: answer }, { quoted: msg });
       } catch (err) {
         console.error('Erro ao responder:', err);
