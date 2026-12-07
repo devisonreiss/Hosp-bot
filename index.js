@@ -26,7 +26,7 @@ const OPENAI_API_KEY = process.env.OPENAI_API_KEY || '';
 const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
 // Modelo de imagem econômico: dall-e-2 custa metade do dall-e-3 ($0,02 vs $0,04 por imagem).
 // Para voltar à qualidade maior, coloque IMAGE_MODEL=dall-e-3 nas Variables.
-const IMAGE_MODEL = process.env.IMAGE_MODEL || 'dall-e-2';
+const IMAGE_MODEL = process.env.IMAGE_MODEL || 'gpt-image-2';
 // Número do Hosp com DDI+DDD, só números. Ex: 5575999999999
 // Se preencher, o bot mostra um código de 8 dígitos em vez de QR Code,
 // para vincular em: WhatsApp > Aparelhos conectados > Vincular com número de telefone
@@ -213,6 +213,7 @@ async function createImage(prompt, isMeme) {
       prompt: fullPrompt,
       n: 1,
       size: '1024x1024',
+      quality: 'low',
     }),
   });
   if (!res.ok) {
@@ -220,6 +221,8 @@ async function createImage(prompt, isMeme) {
     return null;
   }
   const data = await res.json();
+  const b64 = data.data?.[0]?.b64_json;
+  if (b64) return Buffer.from(b64, 'base64');
   const url = data.data?.[0]?.url;
   if (!url) return null;
   const imgRes = await fetch(url);
@@ -237,7 +240,7 @@ function isImageRequest(q) {
     s.includes('gera uma imagem') ||
     s.includes('crie uma imagem') ||
     s.includes('foto de') ||
-    s.startsWith('meme')
+    s.startsWith('meme') || s.includes('figurinha') || s.includes('sticker')
   );
 }
 
@@ -387,13 +390,23 @@ async function start() {
           }
           const isMeme = question.toLowerCase().includes('meme');
           const prompt = question
-            .replace(/^(cria|gere|crie|desenha|desenhe|faz|faça)\s+(uma\s+)?(imagem|foto|meme)\s+(de|do|da|com|sobre)?\s*/i, '')
+            .replace(/^(cria|gere|crie|desenha|desenhe|faz|faça)\s+(uma\s+)?(imagem|foto|meme|figurinha|sticker)\s+(de|do|da|com|sobre)?\s*/i, '')
             .trim() || question;
           await sock.sendMessage(msg.key.remoteJid, {
             text: isMeme ? 'Gerando seu meme... 😂' : 'Desenhando... 🎨',
           }, { quoted: msg });
-          const img = await createImage(prompt, isMeme);
-          if (img) {
+          const isSticker = /figurinha|sticker/i.test(question);
+          const img = await createImage(isSticker ? prompt + ', estilo figurinha de WhatsApp, fundo simples, desenho fofo e expressivo' : prompt, isMeme);
+          if (img && isSticker) {
+            try {
+              const sharp = require('sharp');
+              const webp = await sharp(img).resize(512, 512, { fit: 'cover' }).webp().toBuffer();
+              await sock.sendMessage(msg.key.remoteJid, { sticker: webp }, { quoted: msg });
+            } catch (e) {
+              console.error('Erro ao converter figurinha:', e);
+              await sock.sendMessage(msg.key.remoteJid, { image: img, caption: 'Não consegui mandar como figurinha, vai como imagem 🎨' }, { quoted: msg });
+            }
+          } else if (img) {
             await sock.sendMessage(msg.key.remoteJid, {
               image: img,
               caption: isMeme ? `Meme: ${prompt} 😂` : `Prontinho: ${prompt} 🎨`,
